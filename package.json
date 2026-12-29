@@ -1,0 +1,32 @@
+{
+  "name": "gitcloud",
+  "version": "2.8.0",
+  "description": "GitCloud \u2014 GitHub-powered cloud storage on Cloudflare Workers + D1.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "migrate:local": "wrangler d1 migrations apply gitcloud-beta-v2 --local",
+    "migrate": "wrangler d1 migrations apply gitcloud-beta-v2 --remote",
+    "db:shell": "wrangler d1 execute gitcloud-beta-v2 --remote --command ",
+    "test": "node tests/api.test.js && node tests/github-wire.test.js && node tests/oauth-flow.test.js && node tests/secrets-config.test.js && node tests/security-regressions.test.js && node tests/round2-security.test.js && node tests/round3-security.test.js && node tests/round4-security.test.js && node tests/round5-security.test.js && node tests/round6-security.test.js",
+    "test:api": "node tests/api.test.js",
+    "test:wire": "node tests/github-wire.test.js",
+    "test:github": "node tests/github.test.js",
+    "test:oauth": "node tests/oauth-flow.test.js",
+    "test:secrets": "node tests/secrets-config.test.js",
+    "test:security": "node tests/security-regressions.test.js",
+    "test:security2": "node tests/round2-security.test.js",
+    "test:security3": "node tests/round3-security.test.js",
+    "test:security4": "node tests/round4-security.test.js",
+    "test:security5": "node tests/round5-security.test.js",
+    "test:security6": "node tests/round6-security.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^3.90.0"
+  },
+  "allowScripts": {
+    "workerd": true
+  }
+}

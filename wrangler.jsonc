@@ -1,0 +1,54 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+
+  "name": "gitcloud-beta-v2",
+  "main": "src/worker.js",
+  "compatibility_date": "2024-11-01",
+
+  // Static SPA assets (served for non-API paths via the ASSETS binding).
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+
+  // D1: do NOT change database_id — it points at the production database.
+  // Changing it silently binds an empty database and loses all users/files.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gitcloud-beta-v2",
+      "database_id": "79418713-f17e-4642-98ea-468cf84008cd",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // keep_vars: true — KEEP variables configured in the Cloudflare dashboard
+  // on deploy. With the default (false) every `wrangler deploy` replaces the
+  // Worker's plain-text variable set with ONLY the vars below, deleting any
+  // variable an operator added via the dashboard (e.g. GITHUB_CALLBACK_URL,
+  // DEFAULT_QUOTA_BYTES). Secrets are preserved on deploy, but keep_vars also
+  // guards older wrangler versions that wiped them.
+  //
+  // vars = PUBLIC, non-secret values ONLY. Rules that keep deploys working:
+  //   1. NEVER add GITHUB_CLIENT_SECRET, SHARE_TOKEN_SECRET, SESSION_SECRET
+  //      or ADMIN_GITHUB_LOGINS here. Variables and secrets share the same
+  //      binding-name namespace: `wrangler secret put <NAME>` fails with a
+  //      binding-name conflict while a var with that name exists, and —
+  //      silently worse — deploying a var whose name matches an existing
+  //      secret REPLACES the secret and deletes it. Set those four as Secrets
+  //      (dashboard → Variables and Secrets, or `npx wrangler secret put`).
+  //      See DEPLOYMENT.md Step 4.
+  //   2. GITHUB_CLIENT_ID stays a var (it is public by design and must match
+  //      the OAuth App whose secret is deployed).
+  "keep_vars": true,
+
+  "vars": {
+    "GITHUB_CLIENT_ID": "Ov23liJGYfWrkILvdiNx",
+    "NODE_ENV": "production"
+  },
+
+  "observability": {
+    "enabled": true
+  }
+}
