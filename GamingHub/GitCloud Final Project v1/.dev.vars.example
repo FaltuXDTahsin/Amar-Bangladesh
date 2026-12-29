@@ -1,0 +1,65 @@
+# Local development secrets for `wrangler dev`. Copy this file to `.dev.vars`.
+# NEVER commit real secrets. In production, set secrets via the Cloudflare
+# dashboard (Workers & Pages → your Worker → Settings → Variables and Secrets)
+# or `npx wrangler secret put NAME`. See DEPLOYMENT.md.
+
+# Development mode: enables the mock GitHub backend (with GITHUB_MOCK=1),
+# disables the Secure cookie flag (plain http) and relaxes the strict OAuth
+# callback-origin check for local harnesses. NEVER set this in production.
+NODE_ENV=development
+
+# Mock GitHub (no real API calls). ONLY effective together with NODE_ENV=development:
+# in production (or with NODE_ENV unset) the flag is IGNORED — the mock backend,
+# the dev fallback keys and the mock-only /auth/test-login route all stay disabled.
+GITHUB_MOCK=1
+
+# To exercise the REAL OAuth + Git Data code path locally (e.g. against GitHub
+# Enterprise Server or a protocol emulator), unset GITHUB_MOCK and point these
+# at the target host. Production leaves both unset (defaults: github.com /
+# api.github.com). See tests/github-wire.test.js.
+#GITHUB_API_BASE=https://api.github.com
+#GITHUB_OAUTH_BASE=https://github.com
+
+# Stable random secrets (REQUIRED in production; fail-fast there). Generate
+# each with: openssl rand -hex 32
+#   SHARE_TOKEN_SECRET — derives the AES key that encrypts GitHub tokens at
+#                        rest + the HMAC keys for share access cookies.
+#                        Changing it invalidates all stored GitHub tokens.
+#   SESSION_SECRET     — derives the AES key that encrypts the OAuth
+#                        login-context cookie (oauthctx: state/next/invite).
+#                        Changing it only breaks logins that are in flight.
+# The two MUST be different values (separate keys, separate blast radii).
+SHARE_TOKEN_SECRET=dev-share-secret-change-me
+SESSION_SECRET=dev-session-secret-change-me
+
+# Per-user storage quota (bytes) and max chunk size (per Git blob).
+DEFAULT_QUOTA_BYTES=2147483648
+MAX_CHUNK_SIZE=8388608
+
+# Optional per-file cap (bytes). UNSET = no application-level file size limit;
+# the user's quota is the only bound. Set only if your policy requires one.
+#MAX_FILE_BYTES=104857600
+
+# Optional cap (bytes) for single-shot share uploads (recipient posts the body
+# in one request). Unset = built-in default cap of 64 MiB (the single-shot
+# endpoint buffers the body in Worker memory; the chunked share endpoints are
+# the supported path for large files and enforce MAX_CHUNK_SIZE per chunk).
+#MAX_SHARE_UPLOAD_BYTES=33554432
+
+# GitHub logins that are auto-approved as admins (comma-separated, lowercase).
+# The first operator sets this to their own GitHub login to bootstrap access.
+# In production this is a SECRET (npx wrangler secret put ADMIN_GITHUB_LOGINS)
+# and must NOT also exist in wrangler.jsonc "vars" — a var with the same name
+# as a secret makes `wrangler secret put` fail with a binding-name conflict,
+# and deploying the var silently replaces/deletes the secret.
+ADMIN_GITHUB_LOGINS=your-github-login
+
+# GitHub OAuth app credentials (leave blank for local mock dev; set in production).
+# GITHUB_CLIENT_ID lives in wrangler.jsonc "vars" (it is public).
+# GITHUB_CLIENT_SECRET is a secret: `npx wrangler secret put GITHUB_CLIENT_SECRET`.
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+# Only set this if it differs from <origin>/auth/github/callback. In production
+# the origin must match the deployment exactly (strict check in oauthConfig.js).
+GITHUB_CALLBACK_URL=http://localhost:8787/auth/github/callback
+GITHUB_SCOPE=repo user:email

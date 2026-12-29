@@ -201,7 +201,7 @@ async function isDescendantFolder(env, folderId, ancestorId) {
   let cur = folderId;
   let depth = 0;
   while (cur != null) {
-    if (cur === ancestorId) return true;
+    if (Number(cur) === Number(ancestorId)) return true;
     if (++depth > MAX_TREE_DEPTH) return true; // fail closed
     const row = await env.DB.prepare('SELECT parent_id FROM folders WHERE id = ?').bind(cur).first();
     if (!row) return false;
@@ -582,6 +582,7 @@ export async function upload(state) {
     });
     return json(result);
   } catch (e) {
+    try { await env.DB.prepare(`DELETE FROM upload_sessions WHERE id = ? AND status = 'open'`).bind(sess.id).run(); } catch (e2) { /* best-effort */ }
     if (e.code) return fail(e);
     throw e;
   }
@@ -600,7 +601,7 @@ export async function uploadStart(state) {
   if (!name) return err('name_required', 400);
   if (!validName(name)) return err('invalid_name', 400);
   const size = parseInt(body.size, 10);
-  if (!Number.isFinite(size) || size < 0) return err('invalid_size', 400);
+  if (!Number.isSafeInteger(size) || size < 0) return err('invalid_size', 400);
   // Round 003: MAX_FILE_BYTES applies to the chunked share upload too.
   const fileCap = maxFileBytes(env);
   if (fileCap != null && size > fileCap) return err('file_too_large', 413, { max: fileCap });

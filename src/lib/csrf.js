@@ -2,6 +2,7 @@
 // SPA; mutating requests must echo it back in the X-CSRF-Token header.
 
 import { safeEqual } from './security.js';
+import { appUrlOrigin, useCrossSiteCookies } from './oauthConfig.js';
 
 // Round 003: the blanket '/auth/' exemption is narrowed to the anon auth
 // routes. POST /auth/logout previously rode the blanket exemption (logout
@@ -23,11 +24,16 @@ export function isMutating(method) {
 }
 
 // Returns true if the request passes CSRF. `state.csrf` is the cookie value
-// already loaded by the pipeline.
+// already loaded by the pipeline. When SameSite=None cookies are active (HTTPS
+// APP_URL iframe mode), also require the Origin header to match APP_URL exactly.
 export function passes(state) {
   const req = state.request;
   if (SAFE.has(req.method.toUpperCase())) return true;
   if (isExempt(state.url.pathname)) return true;
+  if (useCrossSiteCookies(state.env)) {
+    const origin = req.headers.get('origin') || '';
+    if (!origin || origin !== appUrlOrigin(state.env)) return false;
+  }
   const headerTok = req.headers.get('x-csrf-token') || req.headers.get('x-csrf') || '';
   return !!headerTok && safeEqual(state.csrf, headerTok);
 }

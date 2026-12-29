@@ -6,8 +6,10 @@ export function matchPath(pattern, pathname) {
   if (pp.length !== ap.length) return null;
   const params = {};
   for (let i = 0; i < pp.length; i++) {
-    if (pp[i].startsWith(':')) params[pp[i].slice(1)] = decodeURIComponent(ap[i]);
-    else if (pp[i] !== ap[i]) return null;
+    if (pp[i].startsWith(':')) {
+      try { params[pp[i].slice(1)] = decodeURIComponent(ap[i]); }
+      catch { return null; }
+    } else if (pp[i] !== ap[i]) return null;
   }
   return params;
 }

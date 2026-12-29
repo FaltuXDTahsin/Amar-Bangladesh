@@ -1,0 +1,20 @@
+# Security headers for static assets (SPA + JS/CSS).
+# Workers static assets support the _headers file format. Dynamically generated
+# responses (API JSON, share HTML, redirects) receive the same baseline headers
+# from src/worker.js withSecurityHeaders() — which also adds cache-control:
+# no-store for everything the Worker generates.
+#
+# Round 003 notes:
+# - Cross-Origin-Opener-Policy / Cross-Origin-Resource-Policy added.
+# - The img-src avatars.githubusercontent.com grant was removed: the SPA never
+#   renders remote avatar URLs as <img src> (verified), so the grant was dead
+#   surface. style-src 'unsafe-inline' stays: app.js sets inline style
+#   ATTRIBUTES via its DOM helper (style-src-attr), which CSP requires.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'

@@ -99,12 +99,21 @@ export async function update(state) {
   const fields = [];
   const args = [];
   for (const k of ['name', 'description', 'branch', 'storage_root']) {
-    if (body[k] !== undefined) { fields.push(`${k} = ?`); args.push(String(body[k]).trim()); }
+    const val = k === 'storage_root' && body.storage_root === undefined ? body.storageRoot : body[k];
+    if (val !== undefined) {
+      fields.push(`${k} = ?`);
+      args.push(val === null ? null : String(val).trim());
+    }
   }
   if (body.enabled !== undefined) { fields.push('enabled = ?'); args.push(body.enabled ? 1 : 0); }
   fields.push('updated_at = ?'); args.push(t);
   args.push(r.id);
-  await env.DB.prepare(`UPDATE repositories SET ${fields.join(', ')} WHERE id = ?`).bind(...args).run();
+  try {
+    await env.DB.prepare(`UPDATE repositories SET ${fields.join(', ')} WHERE id = ?`).bind(...args).run();
+  } catch (e) {
+    if (String(e.message).includes('UNIQUE')) return err('repo_name_taken', 409);
+    throw e;
+  }
   const updated = await env.DB.prepare('SELECT * FROM repositories WHERE id = ?').bind(r.id).first();
   return json({ repo: serializeRepo(updated, await repoUsage(env, updated.id)) });
 }
@@ -118,11 +127,13 @@ export async function remove(state) {
     const token = await getToken(env, user);
     if (token) {
       const parts = gh.splitFullName(r.full_name);
-      const files = await env.DB.prepare(`SELECT f.id, f.storage_path FROM files f WHERE f.repo_id = ?`).bind(r.id).all();
-      for (const f of files.results || []) {
-        const ch = await env.DB.prepare('SELECT idx, blob_sha FROM upload_chunks WHERE file_id = ? ORDER BY idx').bind(f.id).all();
-        try { await gh.deleteFile(env, token, parts.owner, parts.repo, r.branch, f.storage_path, ch.results || [], `gitcloud: delete file on repo delete`); }
-        catch (e) { /* best-effort */ }
+      if (parts) {
+        const files = await env.DB.prepare(`SELECT f.id, f.storage_path FROM files f WHERE f.repo_id = ?`).bind(r.id).all();
+        for (const f of files.results || []) {
+          const ch = await env.DB.prepare('SELECT idx, blob_sha FROM upload_chunks WHERE file_id = ? ORDER BY idx').bind(f.id).all();
+          try { await gh.deleteFile(env, token, parts.owner, parts.repo, r.branch, f.storage_path, ch.results || [], `gitcloud: delete file on repo delete`); }
+          catch (e) { /* best-effort */ }
+        }
       }
     }
   }

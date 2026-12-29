@@ -42,10 +42,17 @@
   const API = {
     me: () => req('/api/me'),
     health: () => req('/api/health'),
+    githubAuthUrl: (next, invite) => {
+      const p = new URLSearchParams({ next: next || '/dashboard' });
+      if (invite) p.set('invite', invite);
+      return req(`/api/auth/github/url?${p.toString()}`);
+    },
+    testLogin: (body) => req('/auth/test-login', { method: 'POST', body }),
     logout: () => req('/auth/logout', { method: 'POST' }),
     dashboard: () => req('/api/dashboard'),
     account: () => req('/api/account'),
     listRepos: () => req('/api/repos'),
+    getRepo: (id) => req('/api/repos/' + id),
     createRepo: (body) => req('/api/repos', { method: 'POST', body }),
     updateRepo: (id, body) => req('/api/repos/' + id, { method: 'PATCH', body }),
     deleteRepo: (id) => req('/api/repos/' + id, { method: 'DELETE' }),

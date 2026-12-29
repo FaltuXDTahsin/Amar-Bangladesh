@@ -3,6 +3,7 @@
 
 import { newSessionId, newCsrfToken } from './security.js';
 import { now } from './db.js';
+import { useCrossSiteCookies } from './oauthConfig.js';
 
 const SESSION_COOKIE = 'sid';
 const CSRF_COOKIE = '_csrf';
@@ -33,8 +34,11 @@ export function cookieValue(request, name) {
 // explicit development mode opts out, so a deployment that forgets NODE_ENV
 // still gets Secure cookies. Local dev sets NODE_ENV=development in .dev.vars;
 // browsers treat http://localhost / http://127.0.0.1 as trustworthy and accept
-// Secure cookies there.
+// Secure cookies there. When an HTTPS APP_URL is configured (AI Studio preview
+// iframe), Secure + SameSite=None (unpartitioned) is always required so the
+// iframe and top-level OAuth popup share the same cookie jar.
 export function secureCookieEnabled(env) {
+  if (useCrossSiteCookies(env)) return true;
   if (!env) return true;
   const nodeEnv = String(env.NODE_ENV || '').trim().toLowerCase();
   if (nodeEnv === 'development') return false;
@@ -42,8 +46,12 @@ export function secureCookieEnabled(env) {
   return true;
 }
 
+export function sameSitePolicy(env) {
+  return useCrossSiteCookies(env) ? 'SameSite=None' : 'SameSite=Lax';
+}
+
 function cookie(name, value, env, maxAgeSec) {
-  const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', `Max-Age=${maxAgeSec}`, 'SameSite=Lax'];
+  const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', `Max-Age=${maxAgeSec}`, sameSitePolicy(env)];
   if (secureCookieEnabled(env)) parts.push('Secure');
   if (name === SESSION_COOKIE) parts.push('HttpOnly');
   return parts.join('; ');
@@ -51,10 +59,10 @@ function cookie(name, value, env, maxAgeSec) {
 
 export function sessionCookie(value, env) { return cookie(SESSION_COOKIE, value, env, sessionTtlSec(env)); }
 export function csrfCookie(value, env) { return cookie(CSRF_COOKIE, value, env, sessionTtlSec(env)); }
-// A clearing cookie must repeat the Secure attribute: browsers refuse to
-// overwrite a Secure cookie with a non-Secure Set-Cookie.
+// A clearing cookie must repeat the Secure and SameSite attributes: browsers
+// refuse to overwrite a cookie with mismatched attributes.
 export function clearCookie(name, env) {
-  const parts = [`${name}=`, 'Path=/', 'Max-Age=0', 'SameSite=Lax'];
+  const parts = [`${name}=`, 'Path=/', 'Max-Age=0', sameSitePolicy(env)];
   if (secureCookieEnabled(env)) parts.push('Secure');
   return parts.join('; ');
 }

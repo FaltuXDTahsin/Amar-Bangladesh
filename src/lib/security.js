@@ -224,10 +224,11 @@ export async function verifyPassword(env, password, stored) {
   if (!stored || !password) return false;
   const parts = String(stored).split('$');
   if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
-  const iter = parseInt(parts[1], 10);
-  const salt = unb64u(parts[2]);
-  const want = unb64u(parts[3]);
   try {
+    const iter = parseInt(parts[1], 10);
+    if (!Number.isFinite(iter) || iter < 1) return false;
+    const salt = unb64u(parts[2]);
+    const want = unb64u(parts[3]);
     const baseKey = await crypto.subtle.importKey('raw', enc().encode(password), 'PBKDF2', false, ['deriveBits']);
     const bits = new Uint8Array(await crypto.subtle.deriveBits(
       { name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, baseKey, 256));

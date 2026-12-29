@@ -37,12 +37,13 @@
         JSON.stringify({ name: file.name, size: file.size, mimeType: file.type || 'application/octet-stream', chunkSize: CHUNK }),
         { 'Content-Type': 'application/json' })
       .then(function (s) {
+        var cs = s.chunkSize || CHUNK;
         var pending = [], i;
         for (i = 0; i < s.chunksTotal; i++) pending.push(i);
         return pending.reduce(function (p, idx) {
           return p.then(function () {
             set('Uploading chunk ' + (idx + 1) + '/' + s.chunksTotal + '…');
-            return file.slice(idx * CHUNK, Math.min(file.size, (idx + 1) * CHUNK)).arrayBuffer()
+            return file.slice(idx * cs, Math.min(file.size, (idx + 1) * cs)).arrayBuffer()
               .then(function (buf) { return api('POST', base + '/' + encodeURIComponent(s.uploadId) + '/chunks/' + idx, buf, { 'Content-Type': 'application/octet-stream' }); });
           });
         }, Promise.resolve()).then(function () { return s; });

@@ -18,6 +18,8 @@ const ROUTES = [
   // auth
   { method: 'GET',  pattern: '/auth/github',           handler: auth.githubStart,    auth: false },
   { method: 'GET',  pattern: '/auth/github/callback',  handler: auth.githubCallback, auth: false },
+  { method: 'GET',  pattern: '/auth/github/callback/', handler: auth.githubCallback, auth: false },
+  { method: 'GET',  pattern: '/api/auth/github/url',   handler: auth.githubAuthUrl,  auth: false },
   { method: 'POST', pattern: '/auth/test-login',       handler: auth.testLogin,      auth: false },
   { method: 'POST', pattern: '/auth/logout',           handler: auth.logout,         auth: true },
   { method: 'GET',  pattern: '/api/me',                handler: auth.me,             auth: false },
@@ -184,18 +186,18 @@ export default {
 
       // Best-effort rate limiting on /auth/*.
       if (url.pathname.startsWith('/auth/') && !(await rateLimitAuth(state))) {
-        return withCookies(err('rate_limited', 429), state.cookies);
+        return withSecurityHeaders(withCookies(err('rate_limited', 429), state.cookies));
       }
 
       // Best-effort rate limiting on public share endpoints (brute force / CPU abuse).
       if ((url.pathname.startsWith('/s/') || url.pathname.startsWith('/api/share/')) &&
           !(await rateLimitShare(state, url.pathname, request.method))) {
-        return withCookies(err('rate_limited', 429), state.cookies);
+        return withSecurityHeaders(withCookies(err('rate_limited', 429), state.cookies));
       }
 
       // CSRF guard on mutating, non-exempt requests.
       if (csrf.isMutating(request.method) && !csrf.passes(state)) {
-        return withCookies(err('csrf_token_invalid', 403), state.cookies);
+        return withSecurityHeaders(withCookies(err('csrf_token_invalid', 403), state.cookies));
       }
 
       const found = findRoute(ROUTES, request.method, url.pathname);

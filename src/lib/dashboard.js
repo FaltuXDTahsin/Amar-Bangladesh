@@ -83,7 +83,8 @@ export async function createInvite(state) {
   let body = {};
   try { body = await readJsonCapped(request); } catch (e) { if (e.code) return err(e.code, e.status); throw e; }
   const maxUses = Math.max(1, parseInt(body.maxUses, 10) || 1);
-  const inv = await invites.createInvite(env, user.id, { maxUses, note: body.note || null });
+  const note = body.note ? String(body.note).slice(0, 300) : null;
+  const inv = await invites.createInvite(env, user.id, { maxUses, note });
   return json({ invite: inv });
 }
 

@@ -126,9 +126,13 @@ export async function createFolder(state) {
   let parentPath = '/';
   if (body.parentId) {
     const parent = await ownFolder(env, user, body.parentId);
-    if (!parent || parent.repo_id !== repo.id) return err('folder_not_found', 404);
+    if (!parent || Number(parent.repo_id) !== Number(repo.id)) return err('folder_not_found', 404);
     parentPath = parent.path;
   }
+  const dup = await env.DB.prepare(
+    'SELECT id FROM folders WHERE repo_id = ? AND parent_id IS ? AND name = ?'
+  ).bind(repo.id, body.parentId || null, name).first();
+  if (dup) return err('folder_exists', 409);
   const t = now();
   const path = childPath(parentPath, name);
   try {
@@ -151,7 +155,12 @@ export async function renameFolder(state) {
   const name = body.name ? String(body.name).trim() : f.name;
   if (body.name !== undefined && !validName(name)) return err('invalid_name', 400);
   let parentId = body.parentId !== undefined ? body.parentId : f.parent_id;
-  if (parentId === f.id) return err('cannot_move_into_self', 400);
+  if (parentId != null) {
+    const parsedParent = Number(parentId);
+    if (!Number.isInteger(parsedParent) || parsedParent <= 0) return err('folder_not_found', 404);
+    parentId = parsedParent;
+  }
+  if (parentId === Number(f.id)) return err('cannot_move_into_self', 400);
   // Cycle detection — bounded walk (Round 003). Two concurrent renames could
   // otherwise both validate against the pre-write state and create a parent
   // cycle, which would hang every subsequent ancestor walk (including the
@@ -161,14 +170,18 @@ export async function renameFolder(state) {
     let cur = parentId;
     let depth = 0;
     while (cur != null) {
-      if (cur === f.id) return err('cycle_detected', 400);
+      if (Number(cur) === Number(f.id)) return err('cycle_detected', 400);
       if (++depth > MAX_TREE_DEPTH) return err('cycle_detected', 400);
       const up = await env.DB.prepare('SELECT parent_id FROM folders WHERE id = ?').bind(cur).first();
       cur = up ? up.parent_id : null;
     }
   }
   const parent = parentId ? await ownFolder(env, user, parentId) : null;
-  if (parentId != null && (!parent || parent.repo_id !== f.repo_id)) return err('folder_not_found', 404);
+  if (parentId != null && (!parent || Number(parent.repo_id) !== Number(f.repo_id))) return err('folder_not_found', 404);
+  const dup = await env.DB.prepare(
+    'SELECT id FROM folders WHERE repo_id = ? AND parent_id IS ? AND name = ? AND id != ?'
+  ).bind(f.repo_id, parentId || null, name, f.id).first();
+  if (dup) return err('folder_exists', 409);
   const parentPath = parent ? parent.path : '/';
   const newPath = childPath(parentPath, name);
   const t = now();
@@ -180,14 +193,19 @@ export async function renameFolder(state) {
   //   descendant path  = newPath + substr(oldDescPath, oldPath.length + 1)
   // (substr is 1-based; oldPath.length + 1 keeps the '/' + remainder).
   const oldPath = f.path;
-  await env.DB.batch([
-    env.DB.prepare(`UPDATE folders SET name=?, parent_id=?, path=?, updated_at=? WHERE id=?`)
-      .bind(name, parentId || null, newPath, t, f.id),
-    env.DB.prepare(
-      `UPDATE folders SET path = ? || substr(path, ?), updated_at = ?
-       WHERE repo_id = ? AND path LIKE ? ESCAPE '\\'`
-    ).bind(newPath, oldPath.length + 1, t, f.repo_id, escapeLike(oldPath) + '/%'),
-  ]);
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE folders SET name=?, parent_id=?, path=?, updated_at=? WHERE id=?`)
+        .bind(name, parentId || null, newPath, t, f.id),
+      env.DB.prepare(
+        `UPDATE folders SET path = ? || substr(path, ?), updated_at = ?
+         WHERE repo_id = ? AND path LIKE ? ESCAPE '\\'`
+      ).bind(newPath, oldPath.length + 1, t, f.repo_id, escapeLike(oldPath) + '/%'),
+    ]);
+  } catch (e) {
+    if (String(e.message).includes('UNIQUE')) return err('folder_exists', 409);
+    throw e;
+  }
   const updated = await env.DB.prepare('SELECT * FROM folders WHERE id = ?').bind(f.id).first();
   return json({ folder: serializeFolder(updated) });
 }
@@ -249,7 +267,7 @@ export async function renameFile(state) {
   let folderId = body.folderId !== undefined ? body.folderId : f.folder_id;
   if (folderId != null) {
     const fo = await ownFolder(env, user, folderId);
-    if (!fo || fo.repo_id !== f.repo_id) return err('folder_not_found', 404);
+    if (!fo || Number(fo.repo_id) !== Number(f.repo_id)) return err('folder_not_found', 404);
   }
   const t = now();
   await env.DB.prepare(`UPDATE files SET name=?, path=?, folder_id=?, updated_at=? WHERE id=?`)
@@ -291,12 +309,12 @@ export async function startUpload(state) {
   if (!name) return err('name_required', 400);
   if (!validName(name)) return err('invalid_name', 400);
   const size = parseInt(body.size, 10);
-  if (!Number.isFinite(size) || size < 0) return err('invalid_size', 400);
+  if (!Number.isSafeInteger(size) || size < 0) return err('invalid_size', 400);
   const cap = maxFileBytes(env);
   if (cap != null && size > cap) return err('file_too_large', 413, { max: cap });
   if (body.folderId) {
     const fo = await ownFolder(env, user, body.folderId);
-    if (!fo || fo.repo_id !== repo.id) return err('folder_not_found', 404);
+    if (!fo || Number(fo.repo_id) !== Number(repo.id)) return err('folder_not_found', 404);
   }
   const token = await getToken(env, user);
   if (!token) return err('github_not_connected', 400);
@@ -347,6 +365,7 @@ export async function putChunkCore(env, owner, sess, idx, buf) {
   const token = owner.github_token ? await decryptToken(env, owner.github_token) : null;
   if (!token) { const e = new Error('github_not_connected'); e.code = 'github_not_connected'; e.status = 400; throw e; }
   const repo = await env.DB.prepare('SELECT * FROM repositories WHERE id = ?').bind(sess.repo_id).first();
+  if (!repo) { const e = new Error('not_found'); e.code = 'not_found'; e.status = 404; throw e; }
   const parts = gh.splitFullName(repo.full_name);
   if (!parts) { const e = new Error('repo_not_github'); e.code = 'repo_not_github'; e.status = 400; throw e; }
   const blobSha = await gh.createBlob(env, token, parts.owner, parts.repo, buf);
@@ -425,6 +444,7 @@ export async function completeUploadCore(env, owner, sess, opts = {}) {
     e.detail = { status: sess.status || 'complete' };
     throw e;
   }
+  let fileInserted = false;
   try {
     const ch = await env.DB.prepare('SELECT idx, blob_sha, size, sha256 FROM upload_chunks WHERE upload_id = ? ORDER BY idx').bind(sess.id).all();
     const chunks = ch.results || [];
@@ -446,6 +466,7 @@ export async function completeUploadCore(env, owner, sess, opts = {}) {
     const token = owner.github_token ? await decryptToken(env, owner.github_token) : null;
     if (!token) { const e = new Error('github_not_connected'); e.code = 'github_not_connected'; e.status = 400; throw e; }
     const repo = await env.DB.prepare('SELECT * FROM repositories WHERE id = ?').bind(sess.repo_id).first();
+    if (!repo) { const e = new Error('not_found'); e.code = 'not_found'; e.status = 404; throw e; }
     const parts = gh.splitFullName(repo.full_name);
     if (!parts) { const e = new Error('repo_not_github'); e.code = 'repo_not_github'; e.status = 400; throw e; }
 
@@ -476,6 +497,7 @@ export async function completeUploadCore(env, owner, sess, opts = {}) {
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
     ).bind(owner.id, repo.id, sess.folder_id, sess.name, sess.name, sess.mime_type, sess.size, fileSha,
            sess.storage_path, commit.commitSha, 'complete', t, t).run();
+    fileInserted = true;
     const fileId = info.meta.last_row_id;
     // Detach chunks from the session (now owned by the file) so session GC cannot
     // destroy a completed file's chunk index.
@@ -490,11 +512,13 @@ export async function completeUploadCore(env, owner, sess, opts = {}) {
             opts.auditDetail || null, t).run();
     return { file: serializeFile(file), size: sess.size, sha256: fileSha };
   } catch (e) {
-    // 3. Failure rollback: release the quota reservation (no file row was
-    // inserted, so reconcileUsage re-derives the correct total) and re-open
-    // the session so a retry remains possible.
+    // 3. Failure rollback: release the quota reservation (reconcileUsage
+    // re-derives the exact total from files) and re-open the session ONLY if
+    // no file row was inserted yet (prevents duplicate inserts on retry).
     try { await reconcileUsage(env, owner.id); } catch (e2) { /* best-effort */ }
-    try { await env.DB.prepare(`UPDATE upload_sessions SET status = 'open' WHERE id = ? AND status = 'completing'`).bind(sess.id).run(); } catch (e2) { /* session may already be deleted */ }
+    if (!fileInserted) {
+      try { await env.DB.prepare(`UPDATE upload_sessions SET status = 'open' WHERE id = ? AND status = 'completing'`).bind(sess.id).run(); } catch (e2) { /* session may already be deleted */ }
+    }
     throw e;
   }
 }
@@ -537,6 +561,7 @@ export async function streamFile(env, f, request) {
   const token = ownerUser && ownerUser.github_token ? await decryptToken(env, ownerUser.github_token) : null;
   if (!token) return err('github_not_connected', 400);
   const repo = await env.DB.prepare('SELECT * FROM repositories WHERE id = ?').bind(f.repo_id).first();
+  if (!repo) return err('not_found', 404);
   const parts = gh.splitFullName(repo.full_name);
   if (!parts) return err('repo_not_github', 400);
   const ch = await env.DB.prepare('SELECT idx, blob_sha, size FROM upload_chunks WHERE file_id = ? ORDER BY idx').bind(f.id).all();
@@ -623,11 +648,13 @@ export async function deleteFile(state) {
   const token = await getToken(env, user);
   if (token) {
     const repo = await env.DB.prepare('SELECT * FROM repositories WHERE id = ? AND user_id = ?').bind(f.repo_id, user.id).first();
-    const parts = gh.splitFullName(repo.full_name);
-    const ch = await env.DB.prepare('SELECT idx, blob_sha FROM upload_chunks WHERE file_id = ? ORDER BY idx').bind(f.id).all();
-    try {
-      await gh.deleteFile(env, token, parts.owner, parts.repo, repo.branch, f.storage_path, ch.results || [], `gitcloud: delete ${f.name}`);
-    } catch (e) { /* best-effort; DB row still removed below */ }
+    const parts = repo ? gh.splitFullName(repo.full_name) : null;
+    if (parts) {
+      const ch = await env.DB.prepare('SELECT idx, blob_sha FROM upload_chunks WHERE file_id = ? ORDER BY idx').bind(f.id).all();
+      try {
+        await gh.deleteFile(env, token, parts.owner, parts.repo, repo.branch, f.storage_path, ch.results || [], `gitcloud: delete ${f.name}`);
+      } catch (e) { /* best-effort; DB row still removed below */ }
+    }
   }
   await env.DB.prepare('DELETE FROM files WHERE id = ?').bind(f.id).run();
   await reconcileUsage(env, user.id);
@@ -641,7 +668,7 @@ async function reclaimFolderFiles(env, user, folder) {
   const token = await getToken(env, user);
   if (!token) return;
   const repo = await env.DB.prepare('SELECT * FROM repositories WHERE id = ? AND user_id = ?').bind(folder.repo_id, user.id).first();
-  const parts = gh.splitFullName(repo.full_name);
+  const parts = repo ? gh.splitFullName(repo.full_name) : null;
   if (!parts) return;
   const desc = await env.DB.prepare(`SELECT id FROM folders WHERE repo_id = ? AND path LIKE ? ESCAPE '\\'`).bind(folder.repo_id, escapeLike(folder.path) + '/%').all();
   const folderIds = [folder.id, ...(desc.results || []).map(d => d.id)];

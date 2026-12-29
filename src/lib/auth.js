@@ -4,7 +4,7 @@
 // ADMIN_GITHUB_LOGINS, OR they hold a valid (unused) invite code, OR they have
 // been approved previously. Random visitors are redirected away.
 
-import { json, err, redirect } from './response.js';
+import { json, err, redirect, html } from './response.js';
 import {
   encryptToken, encryptLoginContext, decryptLoginContext,
   newCsrfToken, safeEqual, mockModeActive, requireSecret, secretFingerprint,
@@ -15,7 +15,7 @@ import * as gh from './github.js';
 import { consume, isAdminLogin, firstByCode, isValid } from './invites.js';
 import { readJsonCapped } from './files.js';
 import {
-  cleanVar, resolveOauthConfig, resolveCallbackUrl, describeTokenError,
+  cleanVar, resolveOauthConfig, resolveCallbackUrl, describeTokenError, useCrossSiteCookies,
 } from './oauthConfig.js';
 
 const csrfCookie = sessions.csrfCookie;
@@ -49,19 +49,77 @@ export function oauthBase(env) {
 }
 
 function oauthCookie(value, env) {
-  const parts = [`oauthctx=${encodeURIComponent(value)}`, 'Path=/', 'Max-Age=600', 'SameSite=Lax', 'HttpOnly'];
+  const parts = [`oauthctx=${encodeURIComponent(value)}`, 'Path=/', 'Max-Age=600', sessions.sameSitePolicy(env), 'HttpOnly'];
   if (sessions.secureCookieEnabled(env)) parts.push('Secure');
   return parts.join('; ');
+}
+
+function escAttr(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function toSpaNext(next) {
+  const s = safeNextPath(next);
+  if (s === '/') return '/#/dashboard';
+  if (s.startsWith('/#')) return s;
+  return '/#' + s;
+}
+
+// Minimal CSP-compliant HTML returned to the OAuth popup (zero inline scripts).
+// /js/oauth-callback.js posts OAUTH_AUTH_SUCCESS / OAUTH_AUTH_ERROR back to
+// window.opener using exact window.location.origin and closes the popup, or
+// redirects directly when opened in a standalone browser tab.
+function renderOAuthCallbackHtml({ ok, next, error, reason }) {
+  const status = ok ? 'ok' : 'error';
+  const statusCode = ok ? 200 : 400;
+  const message = ok
+    ? 'Sign-in successful. Returning to GitCloud...'
+    : 'Sign-in could not be completed. Returning to GitCloud...';
+  const fallbackHref = ok
+    ? toSpaNext(next || '/dashboard')
+    : '/#/login?' + new URLSearchParams(reason ? { error: error || 'oauth_token_exchange_failed', reason: String(reason).slice(0, 300) } : { error: error || 'oauth_token_exchange_failed' }).toString();
+  const body = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GitCloud Sign-In</title>
+  <style>
+    body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1020;color:#e6edf7;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px;text-align:center}
+    .box{max-width:420px;background:#111a2e;border:1px solid #1e293b;border-radius:14px;padding:24px}
+    a{color:#5e8bff}
+  </style>
+  <script src="/js/oauth-callback.js" defer></script>
+</head>
+<body id="oauthCb" data-status="${escAttr(status)}" data-next="${escAttr(toSpaNext(next || '/dashboard'))}" data-error="${escAttr(error || '')}" data-reason="${escAttr(String(reason || '').slice(0, 300))}">
+  <div class="box">
+    <p>${escAttr(message)}</p>
+    <p><a id="oauthBack" href="${escAttr(fallbackHref)}">Continue to GitCloud</a></p>
+  </div>
+</body>
+</html>`;
+  return html(body, statusCode);
 }
 
 // Map a mid-login failure to a friendly error the SPA shows on the login view
 // (the SPA is a hash router, so the error must land in the fragment). The
 // `reason` parameter carries only safe text (GitHub's own error strings) —
 // never a code, secret or token.
-function loginErrorRedirect(code, reason) {
+function loginErrorRedirect(code, reason, usePopupHtml) {
+  if (usePopupHtml) return renderOAuthCallbackHtml({ ok: false, error: code, reason });
   const q = new URLSearchParams({ error: code });
   if (reason) q.set('reason', String(reason).slice(0, 300));
   return redirect(`/#/login?${q}`, 302);
+}
+
+function prefersHtml(request) {
+  const accept = (request && request.headers && request.headers.get('accept')) || '';
+  return accept.includes('text/html');
 }
 
 // The shared gate. Pushes session cookies into `cookiesOut`.
@@ -123,18 +181,7 @@ export async function finalizeLogin(env, profile, invite, request, cookiesOut) {
   return { user };
 }
 
-// GET /auth/github?next=&invite=
-// Fails fast with a distinct error code if the deployment is not fully
-// configured, BEFORE sending the user to GitHub into a flow that could never
-// complete. Thrown oauthErr values become structured JSON via worker.js.
-//
-// Secret pre-flight (Round 008): both REQUIRED encryption secrets are
-// resolved HERE, so a missing/blank secret fails the start request with a
-// structured 500 instead of failing later — or worse, half-way through the
-// redirect round-trip at the callback. The values are never echoed; the
-// error code names the missing variable and requireSecret's detail gives the
-// exact remedy.
-export async function githubStart(state) {
+async function buildGithubAuthorizeUrl(state, popup) {
   const { env, url, request } = state;
   const cfg = resolveOauthConfig(env, request);
   requireSecret(env, 'SHARE_TOKEN_SECRET');   // encrypts the GitHub token at rest (finalizeLogin)
@@ -142,7 +189,7 @@ export async function githubStart(state) {
   const next = safeNextPath(url.searchParams.get('next') || '/');
   const invite = (url.searchParams.get('invite') || '').trim().slice(0, 64);
   const st = newCsrfToken();
-  const ctx = await encryptLoginContext(env, JSON.stringify({ state: st, next, invite }));
+  const ctx = await encryptLoginContext(env, JSON.stringify({ state: st, next, invite, popup: !!popup }));
   const params = new URLSearchParams({
     client_id: cfg.clientId,
     redirect_uri: cfg.callbackUrl,
@@ -151,7 +198,38 @@ export async function githubStart(state) {
     allow_signup: 'true',
   });
   state.cookies.push(oauthCookie(ctx, env));
-  return redirect(`${oauthBase(env)}/login/oauth/authorize?${params}`, 302);
+  return {
+    url: `${oauthBase(env)}/login/oauth/authorize?${params}`,
+    callbackUrl: cfg.callbackUrl,
+  };
+}
+
+// GET /api/auth/github/url?next=&invite=
+// Returns the GitHub OAuth authorize URL as JSON and sets the encrypted
+// oauthctx cookie (marked popup: true) so an embedded iframe SPA can open
+// GitHub directly in a popup without navigating the iframe or opening a
+// container route inside the popup.
+export async function githubAuthUrl(state) {
+  const out = await buildGithubAuthorizeUrl(state, true);
+  return json(out);
+}
+
+// GET /auth/github?next=&invite=
+// Fails fast with a distinct error code if the deployment is not fully
+// configured, BEFORE sending the user to GitHub into a flow that could never
+// complete. For API callers / tests, thrown oauthErr values become structured
+// JSON via worker.js. For browser navigations (Accept: text/html), redirects
+// back to /#/login?error=... so the user never sees a raw JSON/white screen.
+export async function githubStart(state) {
+  try {
+    const out = await buildGithubAuthorizeUrl(state, false);
+    return redirect(out.url, 302);
+  } catch (e) {
+    if (e && e.code && prefersHtml(state.request)) {
+      return loginErrorRedirect(e.code, e.detail || '', false);
+    }
+    throw e;
+  }
 }
 
 // GET /auth/github/callback?code=&state=
@@ -191,12 +269,20 @@ export async function githubCallback(state) {
     }
   }
 
-  if (!code) return loginErrorRedirect('oauth_code_missing', 'GitHub did not return an authorization code. Please start the login again.');
-  if (!hadCtx) return loginErrorRedirect('oauth_state_missing', 'The login context cookie was lost. Start the login again from this site (not from a bookmarked callback URL).');
-  if (!ctx) return loginErrorRedirect('oauth_context_invalid', 'The login attempt expired (context older than 10 minutes) or the server login-context secret (SESSION_SECRET) changed. Please start the login again.');
+  const providerError = url.searchParams.get('error');
+  const providerErrorDesc = url.searchParams.get('error_description');
+  const usePopupHtml = !!(ctx && ctx.popup) || useCrossSiteCookies(env);
+
+  if (providerError) {
+    const safeDesc = providerErrorDesc ? String(providerErrorDesc).slice(0, 300) : providerError;
+    return loginErrorRedirect('oauth_access_denied', safeDesc, usePopupHtml);
+  }
+  if (!code) return loginErrorRedirect('oauth_code_missing', 'GitHub did not return an authorization code. Please start the login again.', usePopupHtml);
+  if (!hadCtx) return loginErrorRedirect('oauth_state_missing', 'The login context cookie was lost. Start the login again from this site (not from a bookmarked callback URL).', usePopupHtml);
+  if (!ctx || typeof ctx !== 'object') return loginErrorRedirect('oauth_context_invalid', 'The login attempt expired (context older than 10 minutes) or the server login-context secret (SESSION_SECRET) changed. Please start the login again.', usePopupHtml);
   if (!st || !safeEqual(ctx.state, st)) {
     console.error('[gitcloud] oauth state mismatch on callback (context present, state did not match)');
-    return loginErrorRedirect('oauth_state_mismatch', 'State mismatch. Please try logging in again.');
+    return loginErrorRedirect('oauth_state_mismatch', 'State mismatch. Please try logging in again.', usePopupHtml);
   }
 
   // Resolve the (already validated) configuration. Same resolver as the start
@@ -207,7 +293,7 @@ export async function githubCallback(state) {
     cfg = resolveOauthConfig(env, request);
   } catch (e) {
     console.error(`[gitcloud] oauth config error at callback: ${e.code}`);
-    return loginErrorRedirect(e.code || 'oauth_token_exchange_failed', e.detail || '');
+    return loginErrorRedirect(e.code || 'oauth_token_exchange_failed', e.detail || '', usePopupHtml);
   }
 
   let tok = null;
@@ -232,14 +318,14 @@ export async function githubCallback(state) {
     try { tok = JSON.parse(raw); } catch (e) { tok = null; }
   } catch (e) {
     console.error('[gitcloud] oauth token exchange network failure');
-    return loginErrorRedirect('oauth_token_network_error', 'Could not reach GitHub to exchange the authorization code. Please try again in a moment.');
+    return loginErrorRedirect('oauth_token_network_error', 'Could not reach GitHub to exchange the authorization code. Please try again in a moment.', usePopupHtml);
   }
   if (!tok || tok.error || !tok.access_token) {
     const d = describeTokenError(tok, httpStatus);
     // Sanitized log: GitHub's error code + HTTP status only. No code, no
     // secret, no token — GitHub's error_description never carries those.
     console.error(`[gitcloud] oauth token exchange failed: github_error=${d.ghError || 'none'} http_status=${httpStatus}`);
-    return loginErrorRedirect(d.code, d.reason);
+    return loginErrorRedirect(d.code, d.reason, usePopupHtml);
   }
 
   let profile;
@@ -247,14 +333,16 @@ export async function githubCallback(state) {
     profile = await gh.getUser(env, tok.access_token);
   } catch (e) {
     console.error(`[gitcloud] oauth profile fetch failed: http_status=${e.status || 0}`);
-    return loginErrorRedirect('oauth_profile_failed', 'GitHub accepted the login but the profile lookup failed. Please try again.');
+    return loginErrorRedirect('oauth_profile_failed', 'GitHub accepted the login but the profile lookup failed. Please try again.', usePopupHtml);
   }
   profile._token = tok.access_token;
   const result = await finalizeLogin(env, profile, ctx.invite, request, state.cookies);
   // The SPA is a hash router — the error must land in the fragment or the
   // login view will never show it.
-  if (result.error) return redirect(`/#/login?error=${result.error}`, 302);
-  return redirect(ctx.next || '/', 302);
+  if (result.error) return loginErrorRedirect(result.error, '', usePopupHtml);
+  const nextPath = safeNextPath(ctx.next);
+  if (usePopupHtml) return renderOAuthCallbackHtml({ ok: true, next: nextPath });
+  return redirect(nextPath, 302);
 }
 
 // POST /auth/test-login  { login, invite }  — MOCK ONLY (mockModeActive).

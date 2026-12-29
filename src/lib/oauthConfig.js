@@ -41,10 +41,33 @@ export function oauthErr(code, status, detail) {
   return e;
 }
 
-// The callback URL that THIS deployment (the origin of the incoming request)
-// implies when GITHUB_CALLBACK_URL is not configured.
-export function expectedCallbackUrl(request) {
-  return new URL(request.url).origin + OAUTH_CALLBACK_PATH;
+// Resolve the configured APP_URL origin (injected by AI Studio / Cloud Run).
+// Returns null when unset or invalid so standalone Workers keep deriving from
+// the incoming request URL.
+export function appUrlOrigin(env) {
+  const raw = cleanVar(env && env.APP_URL).replace(/\/+$/, '');
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return u.origin;
+  } catch (e) { /* ignore invalid APP_URL */ }
+  return null;
+}
+
+// True when running behind an HTTPS APP_URL (e.g. AI Studio preview iframe),
+// where auth cookies must be SameSite=None; Secure (unpartitioned) and
+// cookie-authenticated mutations must validate the exact Origin header.
+export function useCrossSiteCookies(env) {
+  const origin = appUrlOrigin(env);
+  return !!origin && origin.startsWith('https://');
+}
+
+// The callback URL that THIS deployment implies when GITHUB_CALLBACK_URL is not
+// configured. Prefers APP_URL when present so reverse proxies forwarding
+// Host: localhost:3000 still produce the public HTTPS callback URI.
+export function expectedCallbackUrl(request, env) {
+  const origin = appUrlOrigin(env) || new URL(request.url).origin;
+  return origin + OAUTH_CALLBACK_PATH;
 }
 
 function normalizeUrl(value) {
@@ -55,7 +78,8 @@ function normalizeUrl(value) {
 // Returns { url, configured, valid, matchesOrigin, expected }.
 export function resolveCallbackUrl(env, request) {
   const raw = cleanVar(env && env.GITHUB_CALLBACK_URL);
-  const expected = expectedCallbackUrl(request);
+  const expectedOrigin = appUrlOrigin(env) || new URL(request.url).origin;
+  const expected = expectedOrigin + OAUTH_CALLBACK_PATH;
   if (!raw) {
     return { url: expected, configured: false, valid: true, matchesOrigin: true, expected };
   }
@@ -66,7 +90,7 @@ export function resolveCallbackUrl(env, request) {
   let parsed;
   try { parsed = new URL(u); } catch (e) { parsed = null; }
   const valid = !!parsed && parsed.pathname === OAUTH_CALLBACK_PATH;
-  const matchesOrigin = !!parsed && parsed.origin === new URL(request.url).origin;
+  const matchesOrigin = !!parsed && parsed.origin === expectedOrigin;
   return { url: u, configured: true, valid, matchesOrigin, expected };
 }
 
@@ -97,7 +121,7 @@ export function resolveOauthConfig(env, request) {
   if (!isDevelopment(env) && cb.configured && !cb.matchesOrigin) {
     // A cross-host redirect_uri drops the oauthctx cookie (cookies are
     // host-scoped), so the callback can never validate state. Fail fast.
-    const origin = new URL(request.url).origin;
+    const origin = appUrlOrigin(env) || new URL(request.url).origin;
     throw oauthErr('oauth_callback_mismatch', 500,
       `GITHUB_CALLBACK_URL points at a different host than this deployment (${origin}). The OAuth context cookie cannot survive a cross-host redirect. Set GITHUB_CALLBACK_URL to ${cb.expected} — or remove the variable to auto-derive it.`);
   }

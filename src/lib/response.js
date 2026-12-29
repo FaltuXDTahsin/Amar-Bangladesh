@@ -31,8 +31,16 @@ export function text(body, status = 200, headers = {}) {
 // immutable, so we rebuild). Pass the original body through untouched.
 export function withCookies(resp, cookies) {
   if (!cookies || cookies.length === 0) return resp;
+  const byName = new Map();
+  const order = [];
+  for (const c of cookies) {
+    const eq = String(c).indexOf('=');
+    const name = eq > 0 ? String(c).slice(0, eq).trim() : String(c);
+    if (!byName.has(name)) order.push(name);
+    byName.set(name, c);
+  }
   const h = new Headers(resp.headers);
-  for (const c of cookies) h.append('Set-Cookie', c);
+  for (const name of order) h.append('Set-Cookie', byName.get(name));
   return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: h });
 }
 

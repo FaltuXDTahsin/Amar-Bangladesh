@@ -1,4 +1,32 @@
-# GitCloud Beta v2 — Changelog
+# GitCloud — Changelog
+
+## [1.0.0] — GitCloud Final Project v1 (Final Release, 2026-12-29)
+
+Official final release combining all prior hardening (through v2.8.0) with the
+final QA pass, Node.js 22 runtime compatibility, and new regression coverage.
+
+### Fixed
+- **HIGH** Enforced root-level folder uniqueness via `migrations/0004_folder_root_unique.sql` and explicit `parent_id IS ?` duplicate checks returning `409 folder_exists` in `createFolder` and `renameFolder`.
+- **HIGH** Fixed string `parentId` self-cycle bypass and normalized integer ID comparisons in `src/lib/files.js` and `src/lib/shares.js`.
+- **HIGH** Fixed `public/js/share-upload.js` to slice chunks using the server-clamped `s.chunkSize`.
+- **HIGH** Fixed repository file search in `public/js/app.js` to query the backend with debounce instead of re-rendering unfiltered state.
+- **MEDIUM** Fixed share modal default TTL (`Default (7 days)`) to send `604800000` instead of empty string (never expires).
+- **MEDIUM** Handled malformed `%` URI segments cleanly in `src/lib/router.js` (404 instead of 500).
+- **MEDIUM** Added `withSecurityHeaders()` to early `429` and `403` responses in `src/worker.js`.
+- **MEDIUM** Fixed `src/lib/repos.js` duplicate rename (409), `null` field coercion, `storageRoot` camelCase handling, and `splitFullName` null guards.
+- **MEDIUM** Added missing `repo`/`parts` null checks, `fileInserted` rollback guard, and `Number.isSafeInteger` size validation in `src/lib/files.js` and `src/lib/shares.js`, plus orphan session cleanup on failed single-shot share uploads.
+- **LOW** Deduplicated `Set-Cookie` headers by name in `src/lib/response.js`; hardened `verifyPassword()` base64url parsing and `githubCallback` context/redirect checks; capped invite note length; removed unused `el()`/`html:` `innerHTML` helpers from `public/js/app.js`; fixed clipboard handling, `rel="noopener noreferrer"`, duplicate `id="qmeta"`, `maxUses: 0` display, `API.getRepo` 404 handling, and modal accessibility/Escape closing.
+
+### Added
+- `server.js`: Zero-dependency Node.js 22 runtime adapter (`node:http` + `node:sqlite` D1 adapter + `ASSETS` SPA server on `0.0.0.0:3000`).
+- `.env.example`: Complete environment variable template (no secrets).
+- `tests/final-qa.test.js`: 38 regression and Node.js server end-to-end checks (total suite: 585 passed, 0 failed; `tests/github.test.js` skipped without live credentials).
+- `REPAIR_REPORT.md`, `SECURITY_AUDIT.md`, `TEST_REPORT.md`, `FINAL_RELEASE.md`.
+
+### Removed
+- Removed `bun.lock` (standardized on npm).
+
+---
 
 ## [2.8.0] — Round 8 secret-binding hardening (2026-12-22)
 

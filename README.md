@@ -1,12 +1,13 @@
-# GitCloud
+# GitCloud Final Project v1 (v1.0.0)
 
-Turn your own GitHub repositories into cloud storage — running entirely on
-Cloudflare Workers + D1, with GitHub as the object store.
+Turn your own GitHub repositories into cloud storage — runnable on both
+**Cloudflare Workers + D1** (`src/worker.js`) and **Node.js 22+** (`server.js`
+with built-in `node:sqlite` D1 adapter).
 
-- **Backend**: Cloudflare Worker (`src/worker.js`) — no Node server.
-- **Database**: Cloudflare D1 (`migrations/0001_init.sql`, `0002_share_uploads.sql`, `0003_round3_hardening.sql`).
+- **Backend**: Cloudflare Worker entry (`src/worker.js`) + Node.js 22 adapter (`server.js`).
+- **Database**: Cloudflare D1 or local SQLite (`migrations/0001_init.sql`, `0002_share_uploads.sql`, `0003_round3_hardening.sql`, `0004_folder_root_unique.sql`).
 - **Storage**: GitHub repositories via the Git Data API (chunked blobs, one
-  tree+commit per file). No R2, no local filesystem, no SQLite in production.
+  tree+commit per file).
 - **Auth**: GitHub OAuth (server-side) + invite-gated registration. Tokens
   encrypted at rest (AES-256-GCM, `SHARE_TOKEN_SECRET`); the OAuth
   login-context cookie encrypted separately with `SESSION_SECRET`.
@@ -14,7 +15,7 @@ Cloudflare Workers + D1, with GitHub as the object store.
 
 ## Features
 
-- Sign in with GitHub; sign out; secure D1-backed sessions.
+- Sign in with GitHub; sign out; secure D1/SQLite-backed sessions.
 - Invite/admin-gated registration — random visitors cannot get access.
 - Connect multiple GitHub repositories; add more any time; per-repo usage.
 - Chunked, resumable uploads (bounded concurrency, resume by skipping
@@ -23,7 +24,7 @@ Cloudflare Workers + D1, with GitHub as the object store.
   bounded only by the user's quota (and GitHub's repo-size limits). Operators
   may optionally set `MAX_FILE_BYTES` to impose a cap.
 - Browse, search, download (with HTTP Range), rename, delete files.
-- Folder tree with nested folders and recursive delete.
+- Folder tree with nested folders, root-level uniqueness, and recursive delete.
 - Secure sharing: viewer / downloader / editor permissions, optional password,
   expiry, use-count limits, revocation. Anonymous recipients supported.
 - **Editor share recipients can upload** into the shared folder — anonymously,
@@ -33,14 +34,26 @@ Cloudflare Workers + D1, with GitHub as the object store.
 - Per-user storage quota with realistic accounting.
 - Admin invite-code management.
 
-## Quick start (local)
+## Quick start
 
+### Node.js 22+ (local / AI Studio)
+
+```bash
+npm install
+cp .env.example .env                    # edit values (no real secrets committed)
+npm run build                           # syntax check
+npm run dev                             # http://0.0.0.0:3000
+npm test                                # 585 assertions across 11 suites
 ```
+
+### Cloudflare Workers + D1
+
+```bash
 npm install
 cp .dev.vars.example .dev.vars          # edit values
 npx wrangler d1 migrations apply gitcloud-beta-v2 --local
 npx wrangler dev                        # http://localhost:8787
-npm test                                # api + github-wire + oauth + secrets-config + security regression suites
+npm test
 ```
 
 ## Verifying the real GitHub integration
